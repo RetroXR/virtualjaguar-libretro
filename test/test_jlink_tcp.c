@@ -33,6 +33,8 @@
    test/test_jlink_negotiate.c and unit-pinned by test/test_uart_loopback.c. */
 unsigned UARTWireSpeedupIntent(void) { return 0; }
 void UARTSetWireSpeedupEffective(unsigned divisor) { (void)divisor; }
+void UARTRxLand(uint8_t b) { (void)b; }
+double UARTCharUsec(void) { return 0.0; }
 
 static int failures = 0;
 

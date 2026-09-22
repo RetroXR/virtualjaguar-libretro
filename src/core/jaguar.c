@@ -31,6 +31,7 @@
 #include "dsp.h"
 #include "eeprom.h"
 #include "event.h"
+#include "jlink_linkbus.h"
 #include "gpu.h"
 #include "jerry.h"
 #include "joystick.h"
@@ -1785,6 +1786,10 @@ void JaguarExecuteNew(void)
          SubtractEventTimes(timeDelta, EVENT_JERRY);
          HandleNextEvent(EVENT_MAIN);
       }
+      /* JagLink over the frontend's link bus: emulated time is what it
+       * trades in, so it is told of every slice (jlink_linkbus.c). */
+      if (jlinkLBAttached)
+         JLinkLBSlice(timeDelta);
       PERF_ADD(timing_m68k_cycles, (unsigned long long)SCALE_M68K_CYCLES(USEC_TO_M68K_CYCLES(timeDelta)));
       PERF_ADD(timing_risc_cycles, (unsigned long long)SCALE_RISC_CYCLES(USEC_TO_RISC_CYCLES(timeDelta)));
    } while(!frameDone);

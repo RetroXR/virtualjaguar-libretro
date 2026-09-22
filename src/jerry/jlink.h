@@ -17,7 +17,8 @@ enum
    JLINK_MODE_LOOPBACK   = 1,
    JLINK_MODE_TCP_SERVER = 2,
    JLINK_MODE_TCP_CLIENT = 3,
-   JLINK_MODE_NETPACKET  = 4   /* frontend netplay session (env 78) */
+   JLINK_MODE_NETPACKET  = 4,  /* frontend netplay session (env 78) */
+   JLINK_MODE_LINKBUS    = 5   /* frontend link bus (env 94), jlink_linkbus.c */
 };
 
 /* What is plugged into the DSP port on the far side of the UART.
@@ -44,6 +45,9 @@ void JLinkTxBurstEnd(void);
 
 /* Push transport-received bytes into the RX ring (netpacket backend). */
 void JLinkNPDeliver(const uint8_t *buf, size_t len);
+/* One byte into the RX ring if it has room; returns 0 (and keeps nothing)
+   when full, so the link bus can hold the byte instead of dropping it. */
+int  JLinkRingOffer(uint8_t b);
 
 /* TCP endpoint config; call before JLinkOpen for the TCP modes.
    host is ignored in server mode (listens on INADDR_ANY). */
