@@ -19,6 +19,7 @@
 #include "settings.h"
 #include "state.h"
 #include "jlink.h"
+#include "jlink_linkbus.h"
 #include "tom.h"
 #include "m68000/m68kinterface.h"
 
@@ -139,6 +140,26 @@ size_t UARTWireSpeedupStateLoad(const uint8_t *buf)
    return (size_t)(buf - start);
 }
 
+/* JagLink over the link bus carries the wire itself, not a byte stream: a
+   character is posted when it STARTS shifting out, stamped at its stop bit,
+   and lands in the partner's RBF at that instant -- no second character time
+   on the far side, which is where the stream transports put one.  Only the
+   plain cable: the voice modem stays on the byte seam. */
+static int UARTOnWire(void)
+{
+   return JLinkMode() == JLINK_MODE_LINKBUS
+       && JLinkDevice() == JLINK_DEVICE_JAGLINK;
+}
+
+static void UARTTxStart(void)
+{
+   double frame = UARTFrameUsec();
+   uartTxBusy = 1;
+   SetCallbackTime(UARTTXCallback, frame, EVENT_JERRY);
+   if (UARTOnWire())
+      JLinkLBSendAt(uartTxShift, frame);
+}
+
 static void UARTRaiseIRQ(void)
 {
    if (JERRYIRQEnabled(IRQ2_ASI))
@@ -191,13 +212,13 @@ static void UARTKickRx(void)
 void UARTTXCallback(void)
 {
    uartTxBusy = 0;
-   JLinkSendByte(uartTxShift);
+   if (!UARTOnWire())
+      JLinkSendByte(uartTxShift);
    if (uartTxHoldFull)
    {
       uartTxShift = uartTxHold;
       uartTxHoldFull = 0;       /* TBE edge: transmitter interrupt */
-      uartTxBusy = 1;
-      SetCallbackTime(UARTTXCallback, UARTFrameUsec(), EVENT_JERRY);
+      UARTTxStart();
       if (asiCtrl & ASICTRL_TINTEN)
          UARTRaiseIRQ();
    }
@@ -210,6 +231,27 @@ void UARTTXCallback(void)
       JLinkTxBurstEnd();
    }
    UARTKickRx();
+}
+
+/* A character's stop bit arriving off the link bus (see UARTOnWire). */
+void UARTRxLand(uint8_t b)
+{
+   if (uartRxFull)
+   {
+      asiErr |= ASISTAT_OE;
+      if (asiCtrl & ASICTRL_RINTEN)
+         UARTRaiseIRQ();
+      return;
+   }
+   uartRxData = b;
+   uartRxFull = 1;
+   if (asiCtrl & ASICTRL_RINTEN)
+      UARTRaiseIRQ();
+}
+
+double UARTCharUsec(void)
+{
+   return UARTFrameUsec();
 }
 
 void UARTRXCallback(void)
@@ -298,8 +340,7 @@ void UARTWriteWord(uint32_t offset, uint16_t data)
          if (!uartTxBusy)
          {
             uartTxShift = (uint8_t)(data & 0xFF);
-            uartTxBusy = 1;
-            SetCallbackTime(UARTTXCallback, UARTFrameUsec(), EVENT_JERRY);
+            UARTTxStart();
          }
          else
          {

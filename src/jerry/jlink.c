@@ -11,6 +11,7 @@
 #include "jlink_tcp.h"
 #include "jlink_netpacket.h"
 #include "jlink_discover.h"
+#include "jlink_linkbus.h"
 #include "voicemodem.h"
 #include "voicechat.h"
 #include "state.h"
@@ -230,6 +231,13 @@ int JLinkOpen(int mode)
       jlinkMode = mode;
       return 1;
    }
+   if (mode == JLINK_MODE_LINKBUS)
+   {
+      if (!JLinkLBAttach())
+         return 0;
+      jlinkMode = mode;
+      return 1;
+   }
    return 0;
 }
 
@@ -243,6 +251,7 @@ void JLinkTxBurstEnd(void)
 void JLinkClose(void)
 {
    JLinkTCPClose();
+   JLinkLBDetach();
    VMReset();
    jlinkMode = JLINK_MODE_DISABLED;
    jlinkHead = 0;
@@ -283,6 +292,8 @@ int JLinkConnected(void)
       return JLinkTCPConnected();
    if (jlinkMode == JLINK_MODE_NETPACKET)
       return JLinkNPActive();
+   if (jlinkMode == JLINK_MODE_LINKBUS)
+      return JLinkLBCabled();
    return jlinkMode != JLINK_MODE_DISABLED;
 }
 
@@ -291,6 +302,14 @@ void JLinkNPDeliver(const uint8_t *buf, size_t len)
    size_t i;
    for (i = 0; i < len; i++)
       JLinkRingPush(buf[i]);
+}
+
+int JLinkRingOffer(uint8_t b)
+{
+   if (jlinkCount >= JLINK_RING_SIZE)
+      return 0;
+   JLinkRingPush(b);
+   return 1;
 }
 
 void JLinkSetDevice(int device)
@@ -351,6 +370,8 @@ void JLinkWireSendByte(uint8_t b)
    jlinkTxTotal++;
    if (jlinkMode == JLINK_MODE_LOOPBACK)
       JLinkRingPush(b);
+   else if (jlinkMode == JLINK_MODE_LINKBUS)
+      ;   /* uart.c posts the plain cable's characters itself (UARTOnWire) */
    else if (jlinkMode == JLINK_MODE_TCP_SERVER
             || jlinkMode == JLINK_MODE_TCP_CLIENT
             || jlinkMode == JLINK_MODE_NETPACKET)

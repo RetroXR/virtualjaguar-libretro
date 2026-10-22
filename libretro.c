@@ -38,6 +38,7 @@ int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, RFILE* stream)
 #include "jlink.h"
 #include "jlink_discover.h"
 #include "jlink_netpacket.h"
+#include "jlink_linkbus.h"
 #include "voicechat.h"
 #include "uart.h"
 #include "joystick.h"
@@ -972,6 +973,10 @@ static int netlink_resolve_mode(const char *v)
    {
       if (JLinkMode() == JLINK_MODE_NETPACKET)
          return JLINK_MODE_NETPACKET;
+      /* A frontend that hosts a link bus (env 94) decides what the DSP
+       * port is cabled to itself; cabled to nothing it carries nothing. */
+      if (JLinkLBAvailable())
+         return JLINK_MODE_LINKBUS;
       return JLINK_MODE_DISABLED;
    }
    return JLINK_MODE_DISABLED;
@@ -1596,6 +1601,7 @@ static const char *netlink_mode_name(int mode)
    case JLINK_MODE_TCP_SERVER: return "tcp_server";
    case JLINK_MODE_TCP_CLIENT: return "tcp_client";
    case JLINK_MODE_NETPACKET:  return "netpacket";
+   case JLINK_MODE_LINKBUS:    return "linkbus";
    default: break;
    }
    return "unknown";
@@ -3203,7 +3209,8 @@ static void check_variables(void)
    if (get_variable_pertitle(&var) && var.value)
       netlink_apply(netlink_resolve_mode(var.value), var.value);
    else
-      netlink_apply(JLINK_MODE_DISABLED, NULL);
+      netlink_apply(JLinkLBAvailable() ? JLINK_MODE_LINKBUS
+                                       : JLINK_MODE_DISABLED, NULL);
 
    /* Voice chat (#485): host-side, out-of-band. Default off. */
    {
@@ -6688,6 +6695,17 @@ void retro_init(void)
    if (environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL))
       libretro_supports_bitmasks = true;
 
+   /* JagLink over the frontend's link bus (libretro/RetroArch#19454).
+    * Experimental number first, then the plain one it would become. */
+   {
+      static struct retro_link_interface link;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &link)
+          || environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE_FINAL, &link))
+         JLinkLBSetInterface(&link);
+      else
+         JLinkLBSetInterface(NULL);
+   }
+
    /* Keyboard-presence latch (see keyboard_event_cb above).  Registered
     * here, once, rather than per-load: keyboard presence is a host
     * property, not a content property. */
@@ -6782,6 +6800,8 @@ void retro_init(void)
 
 void retro_deinit(void)
 {
+   JLinkLBDetach();
+   JLinkLBSetInterface(NULL);
    libretro_supports_bitmasks = false;
    kb_callback_registered = false;
    kb_event_seen = false;

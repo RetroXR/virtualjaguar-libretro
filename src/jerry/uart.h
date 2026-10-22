@@ -14,6 +14,9 @@ void UARTReset(void);
 void UARTDone(void);
 void UARTSetLinkMode(int mode);   /* JLINK_MODE_* from jlink.h */
 void UARTPoll(void);              /* per frame, after JLinkPoll */
+/* Link bus: a character lands in RBF now; one character's time now. */
+void UARTRxLand(uint8_t b);
+double UARTCharUsec(void);
 
 /* Enhancement (issue #498/#552, NOT authentic): divide the emulated
    character frame time on an active link so a lockstep pad exchange

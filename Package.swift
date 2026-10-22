@@ -69,6 +69,7 @@ let coreSources: [String] = [
     "src/jerry/jlink.c",
     "src/jerry/jlink_discover.c",
     "src/jerry/jlink_netpacket.c",
+    "src/jerry/jlink_linkbus.c",
     "src/jerry/jlink_tcp.c",
     "src/jerry/joystick.c",
     "src/jerry/paddle.c",
