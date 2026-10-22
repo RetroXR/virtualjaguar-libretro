@@ -3,7 +3,7 @@
 #
 # This fork carries JagLink over the frontend's link bus: the JERRY UART joins
 # a bus the frontend hosts through RETRO_ENVIRONMENT_GET_LINK_INTERFACE (env
-# 94, libretro/RetroArch#19454) and speaks `jag-uart-1`. A character is posted
+# 94, libretro/RetroArch#19454) and speaks `jag-uart`. A character is posted
 # when it starts shifting out, stamped at its stop bit, and lands in the
 # partner's RBF at that tick. The link option's `auto` resolves to the bus
 # whenever the frontend offers one; with no bus the core behaves as before.
@@ -264,7 +264,7 @@ jobs:
           x86_64. The source for these binaries is this tag.
 
           Over upstream this carries JagLink over the frontend's link bus: the
-          JERRY UART speaks \`jag-uart-1\` over a bus the frontend hosts
+          JERRY UART speaks \`jag-uart\` over a bus the frontend hosts
           (RETRO_ENVIRONMENT_GET_LINK_INTERFACE, env 94), so two Jaguars in one
           frontend can be cabled together. A character is stamped at its stop
           bit and lands in the partner's receive buffer at that tick. With no

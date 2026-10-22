@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 /* Protocol id on the bus: a Jaguar's JERRY UART, one byte per message. */
-#define JLINK_LB_PROTOCOL "jag-uart-1"
+#define JLINK_LB_PROTOCOL "jag-uart"
 
 /* Remember the frontend's bus (NULL if it has none).  From retro_init. */
 void JLinkLBSetInterface(const struct retro_link_interface *link);
