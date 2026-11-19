@@ -6695,12 +6695,11 @@ void retro_init(void)
    if (environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL))
       libretro_supports_bitmasks = true;
 
-   /* JagLink over the frontend's link bus (libretro/RetroArch#19454).
-    * Experimental number first, then the plain one it would become. */
+   /* JagLink over the frontend's link bus (libretro/RetroArch#19454), at its
+    * EXPERIMENTAL number. */
    {
       static struct retro_link_interface link;
-      if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &link)
-          || environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE_FINAL, &link))
+      if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &link))
          JLinkLBSetInterface(&link);
       else
          JLinkLBSetInterface(NULL);
