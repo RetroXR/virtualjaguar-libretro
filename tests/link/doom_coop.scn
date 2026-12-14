@@ -1,0 +1,46 @@
+# Two Jaguars play Doom (World) cooperatively over the JagLink cable
+# (jag-uart). Both open the menu, set Game Mode to Co-op and start; console
+# 0 starts first and waits on "Attempting to connect" until console 1
+# starts two seconds later, and the handshake makes console 0 player 1 and
+# console 1 player 2. Each then walks its own marine about E1M1 while the
+# two exchange their controls every tic. The save is taken in play with a
+# byte of a tic in flight; then the cable is pulled and plugged back, and console 1
+# is reset.
+#
+# The expect lines read Doom's own variables in work RAM: the player number
+# the handshake gave each console (0 and 1: only bytes crossing the cable
+# can make them differ, since both consoles ran the same inputs up to the
+# handshake but for its timing) and the net game flag (1 on both; 0 in the
+# attract-mode demo).
+#
+# Bind `vj` to virtualjaguar_libretro.so and `doom` to Doom (World).j64.
+console 0 core=vj rom=doom
+console 1 core=vj rom=doom
+option 0 virtualjaguar_netlink auto
+option 1 virtualjaguar_netlink auto
+# Stock 1x picture: the 2x internal resolution Doom gets by default keeps a
+# derived cache no savestate holds, so a load would not repeat its picture.
+option 0 virtualjaguar_pertitle_defaults disabled
+option 1 virtualjaguar_pertitle_defaults disabled
+input 0 0 doom_coop_c0.inp
+input 1 0 doom_coop_c1.inp
+0 cable 0:0 1:0
+350 expect 0 system 294327 0
+560 checkpoint menu
+900 checkpoint play
+900 expect 0 system 294319 0
+900 expect 1 system 294319 1
+900 expect 0 system 294327 1
+900 expect 1 system 294327 1
+1318 save mid
+1318 checkpoint in_flight
+1400 checkpoint moved
+1400 expect 0 system 294319 0
+1400 expect 1 system 294319 1
+1400 expect 0 system 294327 1
+1400 expect 1 system 294327 1
+1450 uncable 0:0
+1510 cable 0:0 1:0
+1570 reset 1
+1700 checkpoint last
+1750 end
