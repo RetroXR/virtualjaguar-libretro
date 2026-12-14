@@ -4940,6 +4940,13 @@ bool retro_unserialize(const void *data, size_t size)
     * could commit against a partner write issued after the load. */
    M68KResetRiscWordLatch();
 
+   /* The state's EEPROM and Memory Track are the console's now. A load
+    * before the first retro_run must not have the save RAM the frontend
+    * filled at load_game unpacked over them, and the save RAM shows them. */
+   save_data_needs_unpack = false;
+   if (jaguarMainROMCRC32 != 0xFDF37F47)
+      eeprom_pack_save_buf();
+
    /* The link block: the driver's clock and queue, and the field in
     * progress.  No re-attach: the port stays as it is. */
    if (size >= STATE_SIZE + 4)
