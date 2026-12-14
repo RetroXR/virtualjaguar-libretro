@@ -136,6 +136,27 @@ uint32_t *videoBuffer        = NULL;
 int game_width               = 0;
 int game_height              = 0;
 
+/* The link bus (jlink_linkbus.c).  While its port is attached retro_run
+ * covers a fixed span of emulated time, which ends wherever it ends in a
+ * field: lb_shown holds the last field that finished, which is what
+ * retro_run presents, and lb_field_open says a field is in progress across
+ * the frame edge.  Both are in the savestate's link block, with the rows
+ * of the field in progress. */
+#define LB_SPAN_NS_NTSC 16651556ull  /* 524 halflines, 16651555.6 ns */
+#define LB_SPAN_NS_PAL  19968000ull  /* 624 halflines exactly */
+#define LB_STATE_MAGIC  0x4A4C4256u  /* "JLBV" */
+static bool      lb_linked           = false;
+static bool      lb_field_open       = false;
+static bool      lb_geometry_pending = false;
+static uint32_t *lb_shown            = NULL;
+static int       lb_shown_alloc      = 0;
+static bool      lb_shown_valid      = false;
+static int       lb_shown_w          = 0;
+static int       lb_shown_h          = 0;
+static size_t lb_state_extra(void);
+static void   lb_state_save(uint8_t *buf);
+static void   lb_state_load(const uint8_t *buf);
+
 /* Actual videoBuffer allocation in pixels.  VIDEO_BUFFER_PIXELS scaled by
  * N*N when the internal-resolution option is active (N fixed at load; see
  * shadowfb.h).  video_buffer_blank() must cover the real allocation. */
@@ -4515,7 +4536,8 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
 
 size_t retro_serialize_size(void)
 {
-   return STATE_SIZE;
+   /* With a link bus the link block follows the classic payload. */
+   return STATE_SIZE + lb_state_extra();
 }
 
 bool retro_serialize(void *data, size_t size)
@@ -4656,6 +4678,12 @@ bool retro_serialize(void *data, size_t size)
    written = (size_t)(buf - start);
    if (written > STATE_SIZE)
       return false;
+
+   if (lb_state_extra() && size >= STATE_SIZE + lb_state_extra())
+   {
+      memset(start + STATE_SIZE, 0, lb_state_extra());
+      lb_state_save(start + STATE_SIZE);
+   }
 
    /* One-shot headroom report.  The trailing chunks in this function grow
     * every release and the only backstop is the hard fail above, so make
@@ -4911,6 +4939,11 @@ bool retro_unserialize(const void *data, size_t size)
     * But it must actually be dropped here, or a pending pre-load word
     * could commit against a partner write issued after the load. */
    M68KResetRiscWordLatch();
+
+   /* The link block: the driver's clock and queue, and the field in
+    * progress.  No re-attach: the port stays as it is. */
+   if (size >= STATE_SIZE + 4)
+      lb_state_load((const uint8_t *)data + STATE_SIZE);
 
    return true;
 }
@@ -6447,6 +6480,12 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
 
 void retro_unload_game(void)
 {
+   free(lb_shown);
+   lb_shown       = NULL;
+   lb_shown_alloc = 0;
+   lb_shown_valid = false;
+   lb_field_open  = false;
+
    retro_cheat_reset();
    CDIntfCloseImage();
    jaguar_cd_mode    = false;
@@ -6695,10 +6734,24 @@ void retro_init(void)
    if (environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL))
       libretro_supports_bitmasks = true;
 
-   /* JagLink over the frontend's link bus (libretro/RetroArch#19454). */
+   /* JagLink over the frontend's link bus (link interface v1): the JERRY
+    * UART, every console on one cable hearing every byte as a CatBox hub
+    * does, so no limit on the ports a bus joins. */
    {
+      static const struct retro_link_port_info jag_uart_port = {
+         0, RETRO_LINK_PROTOCOL_JAG_UART, "JagLink (JERRY UART)",
+         1000000000ull, 0, 0, 0
+      };
+      static const struct retro_link_port_info *const ports[] = {
+         &jag_uart_port, NULL
+      };
       static struct retro_link_interface link;
-      if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &link))
+      memset(&link, 0, sizeof(link));
+      link.interface_version = RETRO_LINK_INTERFACE_VERSION;
+      link.ports             = ports;
+      link.flags             = 0;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &link)
+            && link.interface_version >= 1)
          JLinkLBSetInterface(&link);
       else
          JLinkLBSetInterface(NULL);
@@ -7088,6 +7141,188 @@ static void dbg_dump_frame(void)
 }
 #endif
 
+static void blank_unwritten_tail(void);
+
+/* Latches a new TOM geometry: pitch and SET_GEOMETRY, before the field
+ * that uses it. */
+static void apply_tom_geometry(void)
+{
+   if ((tomWidth != videoWidth || tomHeight != videoHeight) && tomWidth > 0 && tomHeight > 0)
+   {
+#ifdef DEBUG_PRESENTATION
+      LOG_INF("[DBG] frame %u: GEOMETRY CHANGE %ux%u -> %ux%u (applied pre-render)\n",
+              dbg_frame_counter, videoWidth, videoHeight, tomWidth, tomHeight);
+#endif
+      /* videoWidth/videoHeight track TOM in STOCK units (the change
+       * detector above must keep firing on stock transitions); the
+       * presented geometry and pitch are the stock size scaled by the
+       * load-time internal resolution factor (1 when off). */
+      videoWidth = tomWidth, videoHeight = tomHeight;
+      game_width = tomWidth * shadowHiresN, game_height = tomHeight * shadowHiresN;
+
+      JaguarSetScreenPitch(game_width);
+
+      retro_get_system_av_info(&g_av_info);
+      environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g_av_info);
+   }
+}
+
+static bool lb_shown_fit(void)
+{
+   if (lb_shown_alloc < video_buffer_alloc_pixels)
+   {
+      uint32_t *p = (uint32_t *)realloc(lb_shown,
+            (size_t)video_buffer_alloc_pixels * sizeof(uint32_t));
+      if (!p)
+         return false;
+      lb_shown       = p;
+      lb_shown_alloc = video_buffer_alloc_pixels;
+   }
+   return true;
+}
+
+/* Link bus: a field finished inside the span.  Keep its picture, then latch
+ * the geometry the next field starts with. */
+static void lb_field_done(void)
+{
+   if (!tomSkipVideoPresent && videoBuffer && lb_shown_fit()
+         && game_width * game_height <= video_buffer_alloc_pixels)
+   {
+      blank_unwritten_tail();
+      memcpy(lb_shown, videoBuffer,
+            (size_t)game_width * game_height * sizeof(uint32_t));
+      lb_shown_w     = game_width;
+      lb_shown_h     = game_height;
+      lb_shown_valid = true;
+   }
+   apply_tom_geometry();
+}
+
+/* The link block of a savestate, after STATE_SIZE: the driver, the field in
+ * progress and the picture shown.  Sized for the largest picture. */
+static size_t lb_state_extra(void)
+{
+   if (!JLinkLBAvailable())
+      return 0;
+   return 64 + JLinkLBStateSize()
+        + 2 * (size_t)video_buffer_alloc_pixels * sizeof(uint32_t);
+}
+
+static void lb_state_save(uint8_t *buf)
+{
+   uint32_t magic = LB_STATE_MAGIC;
+   uint32_t v[8];
+   size_t cur = 0;
+   v[0] = lb_field_open ? 1 : 0;
+   v[1] = (uint32_t)videoWidth;
+   v[2] = (uint32_t)videoHeight;
+   v[3] = (uint32_t)game_width;
+   v[4] = (uint32_t)game_height;
+   v[5] = lb_shown_valid ? 1 : 0;
+   v[6] = lb_shown_valid ? (uint32_t)lb_shown_w : 0;
+   v[7] = lb_shown_valid ? (uint32_t)lb_shown_h : 0;
+   STATE_SAVE_VAR(buf, magic);
+   STATE_SAVE_BUF(buf, v, sizeof(v));
+   buf += JLinkLBStateSave(buf);
+   if (lb_shown_valid)
+      STATE_SAVE_BUF(buf, lb_shown, (size_t)v[6] * v[7] * sizeof(uint32_t));
+   if (videoBuffer && game_width * game_height <= video_buffer_alloc_pixels)
+      cur = (size_t)game_width * game_height;
+   if (cur)
+      STATE_SAVE_BUF(buf, videoBuffer, cur * sizeof(uint32_t));
+}
+
+static void lb_state_load(const uint8_t *buf)
+{
+   uint32_t magic;
+   uint32_t v[8];
+   size_t n;
+   STATE_LOAD_VAR(buf, magic);
+   if (magic != LB_STATE_MAGIC)
+      return;
+   STATE_LOAD_BUF(buf, v, sizeof(v));
+   n = JLinkLBStateLoad(buf);
+   if (!n)
+      return;
+   buf += n;
+   lb_field_open = v[0] != 0;
+   if ((int)v[3] != game_width || (int)v[4] != game_height)
+      lb_geometry_pending = true;
+   videoWidth  = (int)v[1];
+   videoHeight = (int)v[2];
+   game_width  = (int)v[3];
+   game_height = (int)v[4];
+   JaguarSetScreenPitch(game_width);
+   lb_shown_valid = false;
+   if (v[5] && (size_t)v[6] * v[7] <= (size_t)video_buffer_alloc_pixels
+         && lb_shown_fit())
+   {
+      lb_shown_w = (int)v[6];
+      lb_shown_h = (int)v[7];
+      STATE_LOAD_BUF(buf, lb_shown, (size_t)v[6] * v[7] * sizeof(uint32_t));
+      lb_shown_valid = true;
+   }
+   else if (v[5])
+      buf += (size_t)v[6] * v[7] * sizeof(uint32_t);
+   if (videoBuffer && game_width * game_height <= video_buffer_alloc_pixels)
+      STATE_LOAD_BUF(buf, videoBuffer,
+            (size_t)game_width * game_height * sizeof(uint32_t));
+}
+
+/* Blanks the presented rows TOM left unwritten below the field (see the
+ * call in retro_run). */
+static void blank_unwritten_tail(void)
+{
+   uint32_t written = TOMGetWrittenRowExtent();
+   /* Hi-res: TOM reports rows in STOCK units.  The decision below is
+    * made in stock units so it fires on exactly the same frames as a
+    * 1x run (box-replication identity, design section 7.3); only the
+    * blanked row range is scaled to Nx. */
+   uint32_t hires_n = (uint32_t)shadowHiresN;
+   uint32_t stock_height = (uint32_t)game_height / hires_n;
+
+   /* Only blank a genuine TAIL.  A large shortfall does not mean "these
+    * rows are stale", it means TOM and the presented geometry disagree
+    * about what mode we are in -- our window model has failed, and
+    * erasing the last good frame is worse than leaving it up.
+    *
+    * The bound is measured, not a guess.  Across the 115-ROM corpus every
+    * SUSTAINED gap is small: 4 rows (Evolution, and Alien vs Predator --
+    * the reported case), 7 (Cannon Fodder, Gorf 2000), 8 (Bubsy), 14
+    * (Pitfall), 15, 17 (Sensible Soccer).  The one pathological case is
+    * DEMO1C (PD) at 102 rows on a single frame as it switches to a
+    * 328x135 mode and then stops rendering entirely -- blanking there
+    * erased a visible colour field and left a black screen.  32 leaves
+    * generous headroom over the observed maximum while excluding that
+    * class by a wide margin.
+    *
+    * The coverage clause is what makes this hold at any frame height: in
+    * a short mode a shortfall well inside 32 rows can still be most of
+    * the screen (height 40 with 8 rows written is the DEMO1C shape at
+    * small scale), and requiring the frame to be >= 3/4 rendered rejects
+    * it.  Measured coverage separates the two classes by a wide margin --
+    * every real tail above is 93-98% rendered, DEMO1C's transition frame
+    * is 24%.
+    *
+    * written == 0 (TOM addressed no rows at all) is the degenerate form
+    * of the same thing; the coverage test already rejects it, but keep it
+    * explicit so the intent survives a future tweak of the bounds. */
+   if (written > 0 && written < stock_height
+       && stock_height - written <= MAX_BLANK_TAIL_ROWS
+       && written * MIN_BLANK_COVERAGE_DEN
+          >= stock_height * MIN_BLANK_COVERAGE_NUM)
+   {
+      uint32_t row;
+      uint32_t col;
+      for (row = written * hires_n; row < (uint32_t)game_height; row++)
+      {
+         uint32_t *line = videoBuffer + (row * (uint32_t)game_width);
+         for (col = 0; col < (uint32_t)game_width; col++)
+            line[col] = 0xFF000000;
+      }
+   }
+}
+
 void retro_run(void)
 {
    bool updated = false;
@@ -7232,22 +7467,15 @@ void retro_run(void)
     * (iOS Metal) can also drop the next video_cb if the geometry change
     * arrives after the frame is already submitted at the wrong size.
     * Latching pitch + advertising new geometry up front keeps tomWidth and
-    * screenPitch in sync for the entire frame. */
-   if ((tomWidth != videoWidth || tomHeight != videoHeight) && tomWidth > 0 && tomHeight > 0)
+    * screenPitch in sync for the entire frame.  On the link bus a field
+    * can be in progress at the top of retro_run: it keeps its geometry,
+    * and lb_field_done applies the change before the next one starts. */
+   lb_linked = JLinkLBActive();
+   if (!lb_linked || !lb_field_open)
+      apply_tom_geometry();
+   if (lb_geometry_pending)
    {
-#ifdef DEBUG_PRESENTATION
-      LOG_INF("[DBG] frame %u: GEOMETRY CHANGE %ux%u -> %ux%u (applied pre-render)\n",
-              dbg_frame_counter, videoWidth, videoHeight, tomWidth, tomHeight);
-#endif
-      /* videoWidth/videoHeight track TOM in STOCK units (the change
-       * detector above must keep firing on stock transitions); the
-       * presented geometry and pitch are the stock size scaled by the
-       * load-time internal resolution factor (1 when off). */
-      videoWidth = tomWidth, videoHeight = tomHeight;
-      game_width = tomWidth * shadowHiresN, game_height = tomHeight * shadowHiresN;
-
-      JaguarSetScreenPitch(game_width);
-
+      lb_geometry_pending = false;
       retro_get_system_av_info(&g_av_info);
       environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g_av_info);
    }
@@ -7422,8 +7650,26 @@ void retro_run(void)
     * see shadowfb.h, design section 3.4). */
    ShadowHiresFrameTick();
 
-   DACPrepareFrame(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL);
-   JaguarExecuteNew();
+   if (lb_linked)
+   {
+      /* Link bus: a fixed span of emulated time, ended by the clock and
+       * not by a field (jlink_linkbus.c); the picture is the last field
+       * that finished, which lb_field_done keeps. */
+      JLinkLBSetTiming(vjs.hardwareTypeNTSC ? RISC_CLOCK_RATE_NTSC
+                                            : RISC_CLOCK_RATE_PAL,
+                       vjs.hardwareTypeNTSC ? LB_SPAN_NS_NTSC
+                                            : LB_SPAN_NS_PAL);
+      JLinkLBRunBegin();
+      DACPrepareFrameUs(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL,
+            JLinkLBSpanUsec());
+      lb_field_open = !JaguarExecuteLinked(lb_field_done);
+      JLinkLBRunEnd();
+   }
+   else
+   {
+      DACPrepareFrame(vjs.hardwareTypeNTSC == 1 ? BUFNTSC : BUFPAL);
+      JaguarExecuteNew();
+   }
    cheat_apply_all();
    /* Mix far-end voice into sampleBuffer after emulation, before the
     * frontend batch submit -- dac.c untouched; not in any savestate. */
@@ -7460,57 +7706,8 @@ void retro_run(void)
     * when the frontend has flagged this frame's video as discarded --
     * TOMGetWrittenRowExtent()'s own bookkeeping (tomRowsWrittenCur/Prev/
     * Last in tom.c) is unconditional and unaffected either way. */
-   if (!tomSkipVideoPresent)
-   {
-      uint32_t written = TOMGetWrittenRowExtent();
-      /* Hi-res: TOM reports rows in STOCK units.  The decision below is
-       * made in stock units so it fires on exactly the same frames as a
-       * 1x run (box-replication identity, design section 7.3); only the
-       * blanked row range is scaled to Nx. */
-      uint32_t hires_n = (uint32_t)shadowHiresN;
-      uint32_t stock_height = (uint32_t)game_height / hires_n;
-
-      /* Only blank a genuine TAIL.  A large shortfall does not mean "these
-       * rows are stale", it means TOM and the presented geometry disagree
-       * about what mode we are in -- our window model has failed, and
-       * erasing the last good frame is worse than leaving it up.
-       *
-       * The bound is measured, not a guess.  Across the 115-ROM corpus every
-       * SUSTAINED gap is small: 4 rows (Evolution, and Alien vs Predator --
-       * the reported case), 7 (Cannon Fodder, Gorf 2000), 8 (Bubsy), 14
-       * (Pitfall), 15, 17 (Sensible Soccer).  The one pathological case is
-       * DEMO1C (PD) at 102 rows on a single frame as it switches to a
-       * 328x135 mode and then stops rendering entirely -- blanking there
-       * erased a visible colour field and left a black screen.  32 leaves
-       * generous headroom over the observed maximum while excluding that
-       * class by a wide margin.
-       *
-       * The coverage clause is what makes this hold at any frame height: in
-       * a short mode a shortfall well inside 32 rows can still be most of
-       * the screen (height 40 with 8 rows written is the DEMO1C shape at
-       * small scale), and requiring the frame to be >= 3/4 rendered rejects
-       * it.  Measured coverage separates the two classes by a wide margin --
-       * every real tail above is 93-98% rendered, DEMO1C's transition frame
-       * is 24%.
-       *
-       * written == 0 (TOM addressed no rows at all) is the degenerate form
-       * of the same thing; the coverage test already rejects it, but keep it
-       * explicit so the intent survives a future tweak of the bounds. */
-      if (written > 0 && written < stock_height
-          && stock_height - written <= MAX_BLANK_TAIL_ROWS
-          && written * MIN_BLANK_COVERAGE_DEN
-             >= stock_height * MIN_BLANK_COVERAGE_NUM)
-      {
-         uint32_t row;
-         uint32_t col;
-         for (row = written * hires_n; row < (uint32_t)game_height; row++)
-         {
-            uint32_t *line = videoBuffer + (row * (uint32_t)game_width);
-            for (col = 0; col < (uint32_t)game_width; col++)
-               line[col] = 0xFF000000;
-         }
-      }
-   }
+   if (!lb_linked && !tomSkipVideoPresent)
+      blank_unwritten_tail();
 
    /* Runtime watchdog: looks for GPU/DSP PC escape, GPU/DSP wedge,
     * and video stall. Fires LOG_WRN/LOG_ERR via vj_log_cb so the
@@ -7526,8 +7723,13 @@ void retro_run(void)
     * GPU/DSP PC-escape and wedge detection -- the checks that actually
     * matter here, since nothing about emulation itself changed -- still
     * run unconditionally. */
-   CrashDetectFrameTick(tomSkipVideoPresent ? NULL : videoBuffer,
-                         (unsigned)game_width, (unsigned)game_height);
+   if (lb_linked)
+      CrashDetectFrameTick((tomSkipVideoPresent || !lb_shown_valid)
+                               ? NULL : lb_shown,
+                           (unsigned)lb_shown_w, (unsigned)lb_shown_h);
+   else
+      CrashDetectFrameTick(tomSkipVideoPresent ? NULL : videoBuffer,
+                            (unsigned)game_width, (unsigned)game_height);
 
    /* Memory Track SRAM: one 128 KB pack per dirty frame, after emulation
     * so frontends that cache the SAVE_RAM pointer see this frame's writes.
@@ -7543,8 +7745,17 @@ void retro_run(void)
     * is deliberately NOT routed through this: the frontend told us it is
     * discarding that video, and it keeps receiving videoBuffer exactly as
     * it always has. */
-   video_cb(frameskip_this_frame ? NULL : videoBuffer,
-         game_width, game_height, game_width << 2);
+   if (lb_linked)
+   {
+      /* The last field that finished, never the one in progress. */
+      if (frameskip_this_frame || !lb_shown_valid)
+         video_cb(NULL, game_width, game_height, game_width << 2);
+      else
+         video_cb(lb_shown, lb_shown_w, lb_shown_h, lb_shown_w << 2);
+   }
+   else
+      video_cb(frameskip_this_frame ? NULL : videoBuffer,
+            game_width, game_height, game_width << 2);
 
 #ifdef DEBUG_PRESENTATION
    if (dbg_frame_counter < 5

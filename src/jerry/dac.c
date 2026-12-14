@@ -329,19 +329,12 @@ void DSPSampleCallback(void)
    SetCallbackTime(DSPSampleCallback, i2sSamplePeriodUs, EVENT_JERRY);
 }
 
+static void DACPrepareSpan(int length, double frame_us);
+
 void DACPrepareFrame(int length)
 {
    uint32_t vp1;
-   int out_pairs;
-   double halfline_us, frame_us, pairs;
-
-   /* No return between here and VJP_LEAVE (perf_iface.h). */
-   VJP_ENTER(VJP_DAC);
-
-   RemoveCallback(DSPSampleCallback);
-   bufferIndex = 0;
-   numberOfSamples = length;
-   bufferDone = false;
+   double halfline_us;
 
    /* Derive the output cadence from the field the frame loop will
     * actually run: JaguarExecuteNew ends the frame when VC wraps after
@@ -351,7 +344,28 @@ void DACPrepareFrame(int length)
    if (vp1 < 200 || vp1 > 1200)
       vp1 = JaguarGetDefaultFieldHalflines();
    halfline_us = JaguarGetHalflinePeriodUs();
-   frame_us = (double)vp1 * halfline_us;
+   DACPrepareSpan(length, (double)vp1 * halfline_us);
+}
+
+/* The link bus's fixed retro_run span, which no field lines up with. */
+void DACPrepareFrameUs(int length, double frame_us)
+{
+   DACPrepareSpan(length, frame_us);
+}
+
+static void DACPrepareSpan(int length, double frame_us)
+{
+   int out_pairs;
+   double pairs;
+
+   /* No return between here and VJP_LEAVE (perf_iface.h). */
+   VJP_ENTER(VJP_DAC);
+
+   RemoveCallback(DSPSampleCallback);
+   bufferIndex = 0;
+   numberOfSamples = length;
+   bufferDone = false;
+
    out_pairs = length / 2;
    pairs = (double)out_pairs;
    i2sSamplePeriodUs = frame_us / pairs;

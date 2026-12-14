@@ -17,6 +17,7 @@ void DACInit(void);
 void DACReset(void);
 void DACDone(void);
 void DACPrepareFrame(int length);
+void DACPrepareFrameUs(int length, double frame_us);
 void DACWordStrobe(void);
 uint32_t DACGetI2SWriteCount(void);
 uint32_t DACGetI2SNonZeroCount(void);

@@ -1786,11 +1786,83 @@ void JaguarExecuteNew(void)
          SubtractEventTimes(timeDelta, EVENT_JERRY);
          HandleNextEvent(EVENT_MAIN);
       }
-      /* JagLink over the frontend's link bus: emulated time is what it
-       * trades in, so it is told of every slice (jlink_linkbus.c). */
-      if (jlinkLBAttached)
-         JLinkLBSlice(timeDelta);
       PERF_ADD(timing_m68k_cycles, (unsigned long long)SCALE_M68K_CYCLES(USEC_TO_M68K_CYCLES(timeDelta)));
       PERF_ADD(timing_risc_cycles, (unsigned long long)SCALE_RISC_CYCLES(USEC_TO_RISC_CYCLES(timeDelta)));
    } while(!frameDone);
+}
+
+/* One slice of 68K, GPU and DSP time, as JaguarExecuteNew runs it. */
+static void JaguarRunSlice(double timeDelta)
+{
+   uint32_t riscCycles = SCALE_RISC_CYCLES(USEC_TO_RISC_CYCLES(timeDelta));
+   GPUBeginSlice(riscCycles);
+   DSPBeginSlice(riscCycles);
+   VJP_ENTER(VJP_M68K);
+   M68KExecuteWithStalls(USEC_TO_M68K_CYCLES(timeDelta));
+   VJP_LEAVE(VJP_M68K);
+   GPUExec(GPUSliceRemaining());
+   DSPExec(DSPSliceRemaining());
+   PERF_ADD(timing_m68k_cycles, (unsigned long long)SCALE_M68K_CYCLES(USEC_TO_M68K_CYCLES(timeDelta)));
+   PERF_ADD(timing_risc_cycles, (unsigned long long)riscCycles);
+}
+
+/* Linked: runs the link bus's fixed span of emulated time, which ends
+ * wherever it ends in a field, and calls field_done for every field that
+ * finishes in it.  Returns nonzero when the last slice finished a field.  Each slice is bounded by the grant, the frame-end tick and
+ * the next landing BEFORE it runs (JLinkLBSliceLimit); a slice cut short of
+ * its event moves both event lists on and fires nothing.  The link clock
+ * counts each slice's RISC cycles, the integer the CPUs were given. */
+int JaguarExecuteLinked(void (*field_done)(void))
+{
+   bool endedField = false;
+   const double cycleUs = vjs.hardwareTypeNTSC ? RISC_CYCLE_IN_USEC
+                                               : RISC_CYCLE_PAL_IN_USEC;
+   PERF_INC(timing_jaguar_execute_calls);
+
+   for (;;)
+   {
+      uint64_t limit = JLinkLBSliceLimit();
+      double timeToMainEvent, timeToJerryEvent, timeDelta;
+      uint64_t cycles;
+      int type;
+
+      if (!limit)
+         return endedField ? 1 : 0;
+
+      timeToMainEvent  = GetTimeToNextEvent(EVENT_MAIN);
+      timeToJerryEvent = GetTimeToNextEvent(EVENT_JERRY);
+      if (timeToJerryEvent < timeToMainEvent)
+      {
+         timeDelta = timeToJerryEvent;
+         type      = EVENT_JERRY;
+      }
+      else
+      {
+         timeDelta = timeToMainEvent;
+         type      = EVENT_MAIN;
+      }
+      cycles = USEC_TO_RISC_CYCLES(timeDelta);
+
+      frameDone = false;
+      if (cycles > limit)
+      {
+         cycles    = limit;
+         timeDelta = (double)cycles * cycleUs;
+         JaguarRunSlice(timeDelta);
+         SubtractEventTimes(timeDelta, EVENT_MAIN);
+         SubtractEventTimes(timeDelta, EVENT_JERRY);
+         JLinkLBSliceRan(cycles);
+      }
+      else
+      {
+         JaguarRunSlice(timeDelta);
+         SubtractEventTimes(timeDelta, type == EVENT_MAIN ? EVENT_JERRY : EVENT_MAIN);
+         JLinkLBSliceRan(cycles);
+         HandleNextEvent(type);
+      }
+      JLinkLBLand();
+      endedField = frameDone;
+      if (frameDone && field_done)
+         field_done();
+   }
 }

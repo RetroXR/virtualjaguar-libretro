@@ -1,0 +1,22 @@
+# A Jaguar (no content, built-in boot ROM) cabled to RetroArch's link test
+# core on a jag-uart port at 1000000000 Hz with the Jaguar's NTSC span
+# (16651556 ns a frame). The test core sends one-byte messages, which land
+# in the Jaguar's UART receiver at their landing ticks, so the Jaguar's
+# queue holds bytes in flight at the save. Bind `vj` to
+# virtualjaguar_libretro.so and `test` to link_test_libretro.so.
+console 0 core=vj
+console 1 core=test
+option 0 virtualjaguar_netlink auto
+option 1 link_test_protocol_0 jag-uart
+option 1 link_test_rate_0 1000000000
+option 1 link_test_fps 1000000000/16651556
+option 1 link_test_payload_len 1
+option 1 link_test_lookahead_0 4
+0 cable 0:0 1:0
+120 checkpoint early
+300 save mid
+300 checkpoint mid
+400 uncable 0:0
+460 cable 0:0 1:0
+520 reset 0
+600 end

@@ -1,0 +1,18 @@
+# Two Jaguars on the JagLink cable (jag-uart), booted with no content into
+# the core's built-in boot ROM, so nothing crosses the cable: an idle proof
+# of the link interface v1 port. Each retro_run covers 16651556 ns of
+# emulated time, which ends wherever it ends in a field. Bind `vj` to
+# virtualjaguar_libretro.so.
+console 0 core=vj
+console 1 core=vj
+option 0 virtualjaguar_netlink auto
+option 1 virtualjaguar_netlink auto
+0 cable 0:0 1:0
+120 checkpoint boot
+300 save mid
+300 checkpoint mid
+400 uncable 0:0
+460 cable 0:0 1:0
+520 reset 1
+580 checkpoint last
+600 end

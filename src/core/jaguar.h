@@ -30,6 +30,8 @@ void JaguarWriteLong(uint32_t offset, uint32_t data, uint32_t who);
 bool JaguarInterruptHandlerIsValid(uint32_t i);
 
 void JaguarExecuteNew(void);
+/* Link bus attached: one fixed span of emulated time (see jaguar.c). */
+int JaguarExecuteLinked(void (*field_done)(void));
 
 // Exports from JAGUAR.CPP
 
