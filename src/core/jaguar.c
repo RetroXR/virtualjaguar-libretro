@@ -70,6 +70,11 @@ void JaguarSeedPRNG(uint32_t seed)
    jaguar_prng_state = seed ? seed : 1;
 }
 
+uint32_t JaguarGetPRNG(void)
+{
+   return jaguar_prng_state;
+}
+
 uint32_t JaguarRand(void)
 {
    jaguar_prng_state ^= jaguar_prng_state << 13;

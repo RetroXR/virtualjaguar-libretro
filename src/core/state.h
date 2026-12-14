@@ -80,7 +80,7 @@ extern "C" {
  *     nothing here and the loader falls back to stock (1), which is
  *     exactly what a pre-#552 core was — see UARTWireSpeedupStateLoad(). */
 #define STATE_MAGIC     0x564A5353  /* "VJSS" */
-#define STATE_VERSION   14
+#define STATE_VERSION   15
 /* Oldest layout retro_unserialize still accepts.  States between
  * STATE_MIN_VERSION and STATE_VERSION load by reading each chunk in the
  * layout the header version names (see DACStateLoad, CDROMStateLoad);
@@ -183,6 +183,11 @@ extern "C" {
  * 13 shipped in v3.5.1, so this needs its own bump; 14 is now the single
  * shared bump for this release, per the one-bump-per-release policy. */
 #define STATE_VERSION_DISK_CONTROL 14
+
+/* v15: the xorshift state behind JaguarRand().  A reset fills the GPU and
+ * DSP local RAMs from it, so a reset after a load drew different contents
+ * from a reset in the run the state was taken from. */
+#define STATE_VERSION_PRNG 15
 
 /* Header flags */
 #define STATE_FLAG_MEMTRACK  0x01

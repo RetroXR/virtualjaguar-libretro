@@ -4675,6 +4675,13 @@ bool retro_serialize(void *data, size_t size)
       STATE_SAVE_VAR(buf, disc_index);
    }
 
+   /* v15: JaguarRand's state, which a reset draws the RISC local RAMs
+    * from.  STRICTLY LAST, as the chunks above. */
+   {
+      uint32_t prng = JaguarGetPRNG();
+      STATE_SAVE_VAR(buf, prng);
+   }
+
    written = (size_t)(buf - start);
    if (written > STATE_SIZE)
       return false;
@@ -4911,6 +4918,13 @@ bool retro_unserialize(const void *data, size_t size)
 
       if (disc_index < disk_num_images)
          disk_index = disc_index;
+   }
+
+   if (version >= STATE_VERSION_PRNG)
+   {
+      uint32_t prng;
+      STATE_LOAD_VAR(buf, prng);
+      JaguarSeedPRNG(prng);
    }
 
    /* tomRam8 was restored raw above; recompute the DRAM/refresh timing
